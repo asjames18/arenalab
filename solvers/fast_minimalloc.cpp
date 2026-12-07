@@ -694,11 +694,7 @@ struct CanonicalSolverV3 {
     depth_orderings.resize(n + 2);
     depth_cutpoints.resize(n + 2);
     depth_subparts.resize(n + 2);
-    for (int d = 0; d < n + 2; ++d) {
-      depth_orderings[d].reserve(n);
-      depth_cutpoints[d].reserve(32);
-      depth_subparts[d].reserve(32);
-    }
+    // Lazy reservation on depth vectors avoids O(n^2) eager allocation (~89 MB at n=4700).
     sub_buf_pool.reserve(std::max(64, n * 32));
     sub_ord_pool.reserve(std::max(64, n * 32));
     buf_cur_pidx.assign(n, -1);
@@ -820,7 +816,8 @@ struct CanonicalSolverV3 {
     if (nodes_remaining <= 0) return 2;
     --nodes_remaining;
     ++total_nodes;
-    if ((total_nodes & 4095) == 0) {
+    const uint64_t time_mask = (n >= 512) ? 63ULL : 1023ULL;
+    if ((static_cast<uint64_t>(total_nodes) & time_mask) == 0) {
       double el = std::chrono::duration<double>(
                       std::chrono::steady_clock::now() - t0)
                       .count();
@@ -1193,6 +1190,10 @@ struct CanonicalSolverV3 {
 
     if (n == 0) return 0;
     if (!precheck_feasible()) return 1;
+    if (timeout_s <= 0.0) {
+      timed_out = true;
+      return 3;
+    }
 
     if (forced_mode >= 0) {
       int st = 1;
@@ -1241,6 +1242,205 @@ struct SolveReport {
   int bs_iters = 0;
 };
 
+static inline int64_t align_up_val(int64_t x, int64_t a) {
+  if (a <= 1) return x;
+  int64_t r = x % a;
+  return (r == 0) ? x : (x + (a - r));
+}
+
+// Fast multi-order 2D strip-packing greedy incumbent (exact overlap adjacency, alignment, fixed offsets).
+// Returns best feasible layout with height <= cap_limit, or std::nullopt if none fits or gaps exist.
+static std::optional<Solution> solve_greedy_incumbent(const Problem& problem,
+                                                      const SweepData& sd,
+                                                      int64_t cap_limit,
+                                                      int64_t lower_bound,
+                                                      double budget_s) {
+  if (sd.has_gaps) return std::nullopt;
+  const int n = static_cast<int>(problem.buffers.size());
+  if (n == 0) {
+    Solution s;
+    s.height = 0;
+    return s;
+  }
+
+  auto t_g0 = std::chrono::steady_clock::now();
+
+  // Precompute max section load per buffer for peak-first ordering
+  std::vector<int64_t> sec_load(sd.num_sections, 0);
+  for (int s = 0; s < sd.num_sections; ++s) {
+    int64_t tot = 0;
+    for (int b : sd.sections[s]) tot += problem.buffers[b].size;
+    sec_load[s] = tot;
+  }
+  std::vector<int64_t> buf_peak(n, 0);
+  for (int s = 0; s < sd.num_sections; ++s) {
+    int64_t sl = sec_load[s];
+    for (int b : sd.sections[s]) {
+      if (sl > buf_peak[b]) buf_peak[b] = sl;
+    }
+  }
+
+  // Validate fixed-offset buffers once
+  std::vector<int> fixed_ids;
+  std::vector<int> free_ids;
+  fixed_ids.reserve(n);
+  free_ids.reserve(n);
+  for (int i = 0; i < n; ++i) {
+    const auto& b = problem.buffers[i];
+    if (b.offset) {
+      int64_t off = *b.offset;
+      if (off < 0 || off + b.size > cap_limit) return std::nullopt;
+      if (b.alignment > 1 && (off % b.alignment != 0)) return std::nullopt;
+      fixed_ids.push_back(i);
+    } else {
+      free_ids.push_back(i);
+    }
+  }
+  // Check pairwise fixed-offset overlaps
+  if (!fixed_ids.empty()) {
+    std::vector<char> is_fixed(n, 0);
+    for (int u : fixed_ids) is_fixed[u] = 1;
+    for (int u : fixed_ids) {
+      int64_t u_lo = *problem.buffers[u].offset;
+      int64_t u_hi = u_lo + problem.buffers[u].size;
+      for (const auto& e : sd.overlaps[u]) {
+        int v = e.other;
+        if (v > u && is_fixed[v]) {
+          int64_t v_lo = *problem.buffers[v].offset;
+          int64_t v_hi = v_lo + problem.buffers[v].size;
+          if (u_lo < v_hi && v_lo < u_hi) return std::nullopt;
+        }
+      }
+    }
+  }
+
+  std::optional<Solution> best;
+  int64_t best_h = cap_limit + 1;
+  std::vector<int64_t> offsets(n, -1);
+  std::vector<std::pair<int64_t, int64_t>> ivs;
+  ivs.reserve(256);
+
+  // 6 complementary heuristics: (order_kind, best_fit)
+  // order_kind: 0=size_desc, 1=area_desc, 2=peak_load_desc, 3=start_asc
+  const std::pair<int, bool> strategies[6] = {
+      {0, false}, {0, true}, {1, false}, {1, true}, {2, true}, {3, false}};
+
+  std::vector<int> order = free_ids;
+  for (int si = 0; si < 6; ++si) {
+    if (si > 0) {
+      double el = std::chrono::duration<double>(
+                      std::chrono::steady_clock::now() - t_g0)
+                      .count();
+      if (el >= budget_s) break;
+    }
+    int okind = strategies[si].first;
+    bool best_fit = strategies[si].second;
+
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+      const auto& ba = problem.buffers[a];
+      const auto& bb = problem.buffers[b];
+      if (okind == 0) {
+        if (ba.size != bb.size) return ba.size > bb.size;
+        int64_t wa = ba.lifespan.upper - ba.lifespan.lower;
+        int64_t wb = bb.lifespan.upper - bb.lifespan.lower;
+        if (wa != wb) return wa > wb;
+      } else if (okind == 1) {
+        int64_t aa = ba.area();
+        int64_t ab = bb.area();
+        if (aa != ab) return aa > ab;
+        if (ba.size != bb.size) return ba.size > bb.size;
+      } else if (okind == 2) {
+        if (buf_peak[a] != buf_peak[b]) return buf_peak[a] > buf_peak[b];
+        if (ba.size != bb.size) return ba.size > bb.size;
+      } else {
+        if (ba.lifespan.lower != bb.lifespan.lower)
+          return ba.lifespan.lower < bb.lifespan.lower;
+        if (ba.size != bb.size) return ba.size > bb.size;
+      }
+      return a < b;
+    });
+
+    std::fill(offsets.begin(), offsets.end(), -1);
+    int64_t cur_h = 0;
+    for (int u : fixed_ids) {
+      offsets[u] = *problem.buffers[u].offset;
+      int64_t top = offsets[u] + problem.buffers[u].size;
+      if (top > cur_h) cur_h = top;
+    }
+
+    bool ok = true;
+    for (int u : order) {
+      const auto& bu = problem.buffers[u];
+      int64_t sz = bu.size;
+      int64_t al = bu.alignment;
+      if (sz == 0) {
+        offsets[u] = 0;
+        continue;
+      }
+      ivs.clear();
+      for (const auto& e : sd.overlaps[u]) {
+        int v = e.other;
+        if (offsets[v] >= 0 && problem.buffers[v].size > 0) {
+          ivs.push_back({offsets[v], offsets[v] + problem.buffers[v].size});
+        }
+      }
+      int64_t chosen = 0;
+      if (!ivs.empty()) {
+        std::sort(ivs.begin(), ivs.end());
+        int64_t cur = 0;
+        if (!best_fit) {
+          bool placed = false;
+          for (const auto& iv : ivs) {
+            int64_t cand = align_up_val(cur, al);
+            if (cand + sz <= iv.first) {
+              chosen = cand;
+              placed = true;
+              break;
+            }
+            if (iv.second > cur) cur = iv.second;
+          }
+          if (!placed) chosen = align_up_val(cur, al);
+        } else {
+          bool found_gap = false;
+          int64_t best_waste = std::numeric_limits<int64_t>::max();
+          int64_t best_off = 0;
+          for (const auto& iv : ivs) {
+            int64_t cand = align_up_val(cur, al);
+            if (cand + sz <= iv.first) {
+              int64_t waste = iv.first - (cand + sz);
+              if (!found_gap || waste < best_waste ||
+                  (waste == best_waste && cand < best_off)) {
+                found_gap = true;
+                best_waste = waste;
+                best_off = cand;
+              }
+            }
+            if (iv.second > cur) cur = iv.second;
+          }
+          chosen = found_gap ? best_off : align_up_val(cur, al);
+        }
+      }
+      int64_t top = chosen + sz;
+      if (top >= best_h) {
+        ok = false;
+        break;
+      }
+      offsets[u] = chosen;
+      if (top > cur_h) cur_h = top;
+    }
+
+    if (ok && cur_h < best_h) {
+      best_h = cur_h;
+      Solution sol;
+      sol.offsets = offsets;
+      sol.height = cur_h;
+      best = std::move(sol);
+      if (best_h <= lower_bound) break;  // Proven exact 0% fragmentation optimum!
+    }
+  }
+  return best;
+}
+
 static SolveReport solve_problem(const Problem& problem, double timeout_s,
                                  bool minimize_capacity, int forced_mode = -1) {
   auto t_start = std::chrono::steady_clock::now();
@@ -1250,15 +1450,25 @@ static SolveReport solve_problem(const Problem& problem, double timeout_s,
   if (!minimize_capacity) {
     CanonicalSolverV3 solver(problem, sd, problem.capacity);
     rep.status = solver.solve(timeout_s, forced_mode);
-    rep.elapsed_ms = std::chrono::duration<double, std::milli>(
-                         std::chrono::steady_clock::now() - t_start)
-                         .count();
     rep.total_nodes = solver.total_nodes;
     rep.zero_slack_prunes = solver.zero_slack_prunes;
     rep.overflow_prunes = solver.overflow_prunes;
     rep.nogood_hits = solver.nogood_hits;
     rep.winning_mode = solver.winning_mode;
-    if (rep.status == 0) rep.solution = solver.extract_solution();
+    if (rep.status == 0) {
+      rep.solution = solver.extract_solution();
+    } else if (rep.status == 3 && forced_mode < 0) {
+      auto g = solve_greedy_incumbent(problem, sd, problem.capacity,
+                                      sd.peak_section_total, 0.25);
+      if (g) {
+        rep.status = 0;
+        rep.solution = std::move(*g);
+        rep.winning_mode = -2;
+      }
+    }
+    rep.elapsed_ms = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - t_start)
+                         .count();
     return rep;
   }
 
@@ -1284,9 +1494,29 @@ static SolveReport solve_problem(const Problem& problem, double timeout_s,
     return std::max(0.0, timeout_s - el);
   };
 
-  // First check hi (initial capacity) to immediately get a valid incumbent and tighten hi
+  // Warm-start with fast multi-order greedy incumbent (guarantees anytime feasibility & tightens hi)
   bool have_sol = false;
-  {
+  if (forced_mode < 0 && !sd.has_gaps) {
+    double g_budget = std::min(0.5, std::max(0.05, remaining_s() * 0.25));
+    auto g = solve_greedy_incumbent(problem, sd, hi, lo, g_budget);
+    if (g) {
+      have_sol = true;
+      rep.solution = std::move(*g);
+      rep.winning_mode = -2;
+      hi = rep.solution.height - 1;
+      if (rep.solution.height == lo) {
+        rep.status = 0;
+        rep.optimal = true;
+        rep.elapsed_ms = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - t_start)
+                             .count();
+        return rep;
+      }
+    }
+  }
+
+  // If greedy didn't already give a feasible incumbent at <= problem.capacity, probe hi with exact solver
+  if (!have_sol) {
     rep.bs_iters++;
     CanonicalSolverV3 solver(problem, sd, hi);
     int st = solver.solve(remaining_s(), forced_mode);
@@ -1308,12 +1538,14 @@ static SolveReport solve_problem(const Problem& problem, double timeout_s,
     }
   }
 
-  // Next, try exact lower bound lo directly! Often ML graphs pack at 100% peak load,
-  // turning O(log C) binary search into just 1 extra probe!
-  if (lo <= hi && remaining_s() > 0.0) {
+  // Next, try exact lower bound lo with a bounded optimistic slice so an unsolvable/hard lo
+  // cannot starve binary search over [lo, hi].
+  bool any_timeout = false;
+  if (lo <= hi && remaining_s() > 0.02) {
     rep.bs_iters++;
+    double lo_budget = std::min(remaining_s() * 0.20, 0.25);
     CanonicalSolverV3 solver(problem, sd, lo);
-    int st = solver.solve(remaining_s(), forced_mode);
+    int st = solver.solve(lo_budget, forced_mode);
     rep.total_nodes += solver.total_nodes;
     rep.zero_slack_prunes += solver.zero_slack_prunes;
     rep.overflow_prunes += solver.overflow_prunes;
@@ -1330,22 +1562,21 @@ static SolveReport solve_problem(const Problem& problem, double timeout_s,
     } else if (st == 1) {
       lo = lo + 1;
     } else {
-      // Timed out probing lo: return best feasible incumbent found so far
-      rep.status = 0;
-      rep.optimal = false;
-      rep.elapsed_ms = std::chrono::duration<double, std::milli>(
-                           std::chrono::steady_clock::now() - t_start)
-                           .count();
-      return rep;
+      // Optimistic lo probe timed out: keep going with binary search over [lo + 1, hi]
+      any_timeout = true;
+      lo = lo + 1;
     }
   }
 
-  bool any_timeout = false;
-  while (lo <= hi && remaining_s() > 0.0) {
+  // Time-sliced binary search: if a mid probe times out, treat mid as too tight for the
+  // slice budget and search the upper half [mid + 1, hi] while time remains.
+  while (lo <= hi && remaining_s() > 0.02) {
     int64_t mid = lo + (hi - lo) / 2;
     rep.bs_iters++;
+    double rem = remaining_s();
+    double slice = (hi - lo <= 1) ? rem : std::min(rem, std::max(0.15, rem * 0.45));
     CanonicalSolverV3 solver(problem, sd, mid);
-    int st = solver.solve(remaining_s(), forced_mode);
+    int st = solver.solve(slice, forced_mode);
     rep.total_nodes += solver.total_nodes;
     rep.zero_slack_prunes += solver.zero_slack_prunes;
     rep.overflow_prunes += solver.overflow_prunes;
@@ -1358,7 +1589,7 @@ static SolveReport solve_problem(const Problem& problem, double timeout_s,
       lo = mid + 1;
     } else {
       any_timeout = true;
-      break;
+      lo = mid + 1;
     }
   }
 
