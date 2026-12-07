@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ArenaLab — Interactive ML Memory Arena & Tensor-Lifetime Studio</title>
+<style>
+  :root {
+    --bg: #020617;
+    --panel: #0f172a;
+    --panel-2: #1e293b;
+    --border: #1e293b;
+    --border-hi: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --dim: #64748b;
+    --cyan: #38bdf8;
+    --emerald: #10b981;
+    --amber: #f59e0b;
+    --rose: #f43f5e;
+    --violet: #a78bfa;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 13px; line-height: 1.45;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 12px 20px; background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-logo {
+    width: 28px; height: 28px; border-radius: 7px;
+    background: linear-gradient(135deg, var(--cyan), var(--emerald));
+    display: grid; place-items: center; font-weight: 800; color: #020617; font-family: var(--mono);
+  }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+  .brand .sub { font-size: 11px; color: var(--muted); }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  select, button, input[type="number"] {
+    background: #0b1220; color: var(--text); border: 1px solid var(--border-hi);
+    border-radius: 6px; padding: 6px 10px; font-size: 12px; font-family: inherit;
+  }
+  select:focus, button:focus { outline: 1px solid var(--cyan); }
+  button { cursor: pointer; font-weight: 600; transition: background 0.15s, border-color 0.15s; }
+  button:hover { background: var(--panel-2); border-color: #475569; }
+  button.primary {
+    background: linear-gradient(135deg, #0284c7, #059669); border-color: transparent; color: #fff;
+  }
+  button.primary:hover { filter: brightness(1.1); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .drop-zone {
+    border: 1px dashed var(--border-hi); border-radius: 6px; padding: 5px 10px;
+    font-size: 12px; color: var(--muted); cursor: pointer; transition: border-color 0.15s, color 0.15s;
+  }
+  .drop-zone.dragover, .drop-zone:hover { border-color: var(--cyan); color: var(--cyan); }
+
+  main { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; max-width: 1680px; margin: 0 auto; }
+
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px;
+  }
+  .kpi {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  }
+  .kpi .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .kpi .val { font-size: 20px; font-weight: 700; font-family: var(--mono); margin-top: 2px; }
+  .kpi .delta { font-size: 11px; color: var(--muted); margin-top: 2px; font-family: var(--mono); }
+  .text-emerald { color: var(--emerald); }
+  .text-cyan { color: var(--cyan); }
+  .text-amber { color: var(--amber); }
+  .text-rose { color: var(--rose); }
+
+  .budget-bar {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+  }
+  .budget-bar input[type="range"] { flex: 1; min-width: 180px; accent-color: var(--emerald); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 700; font-family: var(--mono);
+  }
+  .pill.fits { background: rgba(16,185,129,0.16); color: var(--emerald); border: 1px solid rgba(16,185,129,0.4); }
+  .pill.oom { background: rgba(244,63,94,0.16); color: var(--rose); border: 1px solid rgba(244,63,94,0.4); }
+  .pill.verified { background: rgba(56,189,248,0.15); color: var(--cyan); border: 1px solid rgba(56,189,248,0.35); }
+  .quick-btn { padding: 3px 8px; font-size: 11px; font-family: var(--mono); }
+
+  .controls-row {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 12px; color: var(--muted);
+  }
+  .toggles { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  .toggles label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+
+  .canvas-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 14px;
+  }
+  @media (max-width: 980px) { .canvas-grid { grid-template-columns: 1fr; } }
+  .arena-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .arena-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .arena-head h2 { margin: 0; font-size: 13px; font-weight: 700; }
+  .arena-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .canvas-wrap { position: relative; width: 100%; height: 340px; }
+  canvas {
+    width: 100%; height: 100%; display: block; border-radius: 6px;
+    background: #050b18; border: 1px solid #1e293b; cursor: crosshair;
+  }
+
+  .bottom-grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 14px; }
+  @media (max-width: 980px) { .bottom-grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+  }
+  .card h3 { margin: 0 0 8px 0; font-size: 13px; font-weight: 700; color: var(--text); }
+  .kv-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 14px; font-family: var(--mono); font-size: 12px; }
+  .kv-row { display: flex; justify-content: space-between; border-bottom: 1px solid #131f35; padding: 3px 0; }
+  .kv-row .k { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid #131f35; }
+  th { color: var(--muted); font-weight: 600; }
+  tr.clickable { cursor: pointer; }
+  tr.clickable:hover, tr.selected { background: rgba(56,189,248,0.12); }
+
+  .status-banner {
+    padding: 8px 12px; border-radius: 6px; font-size: 12px; display: none;
+  }
+  .status-banner.error { display: block; background: rgba(244,63,94,0.15); border: 1px solid var(--rose); color: #fecdd3; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="brand-logo">AL</div>
+    <div>
+      <h1>ArenaLab <span style="color:var(--dim);font-weight:500;">v0.1</span></h1>
+      <div class="sub">Interactive ML Peak-Memory, Tensor-Lifetime &amp; Static SRAM/VRAM Arena Studio</div>
+    </div>
+  </div>
+  <div class="toolbar">
+    <select id="presetSelect" title="Built-in ML Architecture Presets"></select>
+    <label class="drop-zone" id="dropZone" title="Drop or pick .onnx, .dag, or .json">
+      <span>+ Drop .onnx / .dag / .json</span>
+      <input type="file" id="fileInput" accept=".onnx,.dag,.json" style="display:none;" />
+    </label>
+    <select id="alignSelect" title="Memory alignment">
+      <option value="16" selected>Align: 16 B</option>
+      <option value="64">Align: 64 B</option>
+      <option value="256">Align: 256 B</option>
+      <option value="512">Align: 512 B</option>
+    </select>
+    <select id="timeoutSelect" title="minpeak solver time budget">
+      <option value="0.5" selected>Solver: 0.5s</option>
+      <option value="1.5">Solver: 1.5s</option>
+      <option value="3.0">Solver: 3.0s</option>
+    </select>
+    <button id="runBtn" class="primary">Optimize</button>
+    <button id="exportHeaderBtn" title="Download C99/C++20 static arena_plan.h">Export .h</button>
+    <button id="exportJsonBtn" title="Download full verified schedule.json">JSON</button>
+    <button id="exportSvgBtn" title="Download Before vs After SVG">SVG</button>
+  </div>
+</header>
+
+<main>
+  <div id="errorBanner" class="status-banner"></div>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="label">Baseline Arena (BFS + Greedy)</div>
+      <div class="val text-cyan" id="kpiBaseArena">—</div>
+      <div class="delta" id="kpiBaseSub">Logical peak: —</div>
+    </div>
+    <div class="kpi">
+      <div class="label">ArenaLab (minpeak + minimalloc)</div>
+      <div class="val text-emerald" id="kpiOptArena">—</div>
+      <div class="delta" id="kpiOptSub">Logical peak: —</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Physical Arena Saved</div>
+      <div class="val text-emerald" id="kpiSaved">—</div>
+      <div class="delta" id="kpiSavedBytes">—</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Fragmentation</div>
+      <div class="val" id="kpiFrag">—</div>
+      <div class="delta" id="kpiFragSub">Before → After</div>
+    </div>
+    <div class="kpi">
+      <div class="label">End-to-End Runtime</div>
+      <div class="val" id="kpiRuntime">—</div>
+      <div class="delta" id="kpiRuntimeSub">minpeak + fast-minimalloc</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Independent Verifier</div>
+      <div class="val" style="font-size:14px;margin-top:6px;"><span class="pill verified" id="kpiVerify">Pending</span></div>
+      <div class="delta" id="kpiGraphMeta">—</div>
+    </div>
+  </div>
+
+  <div class="budget-bar">
+    <strong style="font-size:12px;">Hardware SRAM/VRAM Cap:</strong>
+    <span id="budgetReadout" style="font-family:var(--mono);font-weight:700;min-width:84px;">—</span>
+    <input type="range" id="budgetSlider" min="1" max="100" value="50" />
+    <span id="baseFitBadge" class="pill">—</span>
+    <span id="optFitBadge" class="pill">—</span>
+    <button class="quick-btn" data-mult="1.0">Fit Tight</button>
+    <button class="quick-btn" data-bytes="524288">512 KB</button>
+    <button class="quick-btn" data-bytes="1048576">1 MB</button>
+    <button class="quick-btn" data-bytes="1572864">1.5 MB</button>
+    <button class="quick-btn" data-bytes="2097152">2 MB</button>
+  </div>
+
+  <div class="controls-row">
+    <div id="graphDesc">Select a preset or drop an .onnx / .dag / .json model to begin.</div>
+    <div class="toggles">
+      <label><input type="checkbox" id="sharedScaleChk" checked /> Shared Y-Axis Scale</label>
+      <label><input type="checkbox" id="peakOverlayChk" checked /> Logical Peak Curve</label>
+      <label><input type="checkbox" id="highlightPeakChk" checked /> Highlight Peak Tensors (Amber)</label>
+    </div>
+  </div>
+
+  <div class="canvas-grid">
+    <div class="arena-card">
+      <div class="arena-head">
+        <h2>BEFORE — Default BFS Schedule + Greedy First-Fit</h2>
+        <span class="arena-meta" id="baseCanvasMeta">—</span>
+      </div>
+      <div class="canvas-wrap"><canvas id="baseCanvas"></canvas></div>
+    </div>
+    <div class="arena-card">
+      <div class="arena-head">
+        <h2>AFTER — ArenaLab (<span class="text-emerald">minpeak</span> + <span class="text-emerald">fast-minimalloc</span>)</h2>
+        <span class="arena-meta" id="optCanvasMeta">—</span>
+      </div>
+      <div class="canvas-wrap"><canvas id="optCanvas"></canvas></div>
+    </div>
+  </div>
+
+  <div class="bottom-grid">
+    <div class="card">
+      <h3>Tensor Inspector <span style="color:var(--dim);font-weight:400;">(hover or click any tensor in either map)</span></h3>
+      <div id="inspectorEmpty" style="color:var(--muted);padding:12px 0;">
+        Hover or click a tensor block to compare its Before vs. After lifetime, byte offset, and producer/consumer ops.
+      </div>
+      <div id="inspectorBody" style="display:none;">
+        <div class="kv-grid" id="inspectorKv"></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Optimized Peak-Step Live Tensors <span id="peakStepTitle" style="color:var(--amber);font-family:var(--mono);font-size:12px;"></span></h3>
+      <div style="max-height:190px;overflow-y:auto;">
+        <table>
+          <thead><tr><th>Tensor</th><th>Producer Op</th><th>Size</th><th>Offset</th><th>Lifetime</th></tr></thead>
+          <tbody id="peakTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+(() => {
+  let state = {
+    result: null,
+    budget: 0,
+    hoveredId: null,
+    selectedId: null,
+    uploaded: null, // { format, content, filename }
+    hitBoxes: { baseline: [], optimized: [] },
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function fmtBytes(n, unit = "bytes") {
+    if (n == null || isNaN(n)) return "—";
+    if (unit !== "bytes") return `${Math.round(n).toLocaleString()} ${unit}`;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${Math.round(n)} B`;
+  }
+
+  function showError(msg) {
+    const el = $("errorBanner");
+    if (!msg) { el.className = "status-banner"; el.textContent = ""; return; }
+    el.className = "status-banner error";
+    el.textContent = msg;
+  }
+
+  async function loadPresets() {
+    const res = await fetch("/api/presets");
+    const data = await res.json();
+    const sel = $("presetSelect");
+    sel.innerHTML = "";
+    for (const p of data.presets) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = `${p.name} (${p.n_nodes} ops, ${p.n_tensors} tensors)`;
+      sel.appendChild(opt);
+    }
+    if (data.presets.length > 0) {
+      await runOptimize({ preset: data.presets[0].id });
+    }
+  }
+
+  async function runOptimize(sourceOverride = null) {
+    showError("");
+    $("runBtn").disabled = true;
+    $("runBtn").textContent = "Solving…";
+    try {
+      const body = {
+        alignment: parseInt($("alignSelect").value, 10),
+        minpeak_timeout: parseFloat($("timeoutSelect").value),
+        minimalloc_timeout: 2.0,
+      };
+      if (sourceOverride) {
+        Object.assign(body, sourceOverride);
+      } else if (state.uploaded) {
+        Object.assign(body, state.uploaded);
+      } else {
+        body.preset = $("presetSelect").value;
+      }
+
+      const res = await fetch("/api/optimize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+      state.result = data;
+      state.budget = data.config.budget_bytes;
+      state.hoveredId = null;
+      state.selectedId = null;
+
+      // Configure slider range around baseline/optimized arena
+      const maxRange = Math.max(data.baseline.arena_bytes, data.optimized.arena_bytes, state.budget) * 1.25;
+      const minRange = Math.max(1, Math.floor(data.optimized.logical_peak * 0.5));
+      const slider = $("budgetSlider");
+      slider.min = String(minRange);
+      slider.max = String(Math.ceil(maxRange));
+      slider.value = String(Math.min(Math.ceil(maxRange), Math.max(minRange, state.budget)));
+
+      renderAll();
+    } catch (err) {
+      showError(String(err.message || err));
+    } finally {
+      $("runBtn").disabled = false;
+      $("runBtn").textContent = "Optimize";
+    }
+  }
+
+  function renderAll() {
+    if (!state.result) return;
+    const r = state.result;
+    const m = r.metrics;
+    const u = r.graph.unit;
+
+    $("graphDesc").textContent = `${r.graph.name}: ${r.graph.description}`;
+    $("kpiBaseArena").textContent = fmtBytes(m.baseline_arena_bytes, u);
+    $("kpiBaseSub").textContent = `Logical peak: ${fmtBytes(m.baseline_logical_peak, u)}`;
+    $("kpiOptArena").textContent = fmtBytes(m.optimized_arena_bytes, u);
+    $("kpiOptSub").textContent = `Logical peak: ${fmtBytes(m.minpeak_logical_peak, u)}`;
+    $("kpiSaved").textContent = `-${m.arena_reduction_pct.toFixed(1)}%`;
+    $("kpiSavedBytes").textContent = `${fmtBytes(m.arena_saved_bytes, u)} reclaimed`;
+    $("kpiFrag").textContent = `${m.optimized_frag_pct.toFixed(2)}%`;
+    $("kpiFrag").className = "val " + (m.optimized_frag_pct === 0 ? "text-emerald" : "text-amber");
+    $("kpiFragSub").textContent = `Before: ${m.baseline_frag_pct.toFixed(1)}% → After: ${m.optimized_frag_pct.toFixed(2)}%`;
+    $("kpiRuntime").textContent = `${m.total_opt_ms.toFixed(1)} ms`;
+    $("kpiRuntimeSub").textContent = `minpeak ${m.minpeak_ms.toFixed(1)}ms + minimalloc ${m.fast_minimalloc_ms.toFixed(1)}ms`;
+    $("kpiVerify").textContent = r.verification.overlap_free && r.verification.topo_valid
+      ? "✓ Overlap-Free & Topo-Valid" : "✗ Verification Failed";
+    $("kpiGraphMeta").textContent = `${r.graph.n_nodes} ops · ${r.graph.n_tensors} tensors · ${r.config.alignment}B align`;
+
+    updateBudgetBadges();
+    renderPeakTable();
+    drawBothCanvases();
+    renderInspector();
+  }
+
+  function updateBudgetBadges() {
+    if (!state.result) return;
+    const r = state.result;
+    const u = r.graph.unit;
+    const b = state.budget;
+    $("budgetReadout").textContent = fmtBytes(b, u);
+
+    const baseFits = r.baseline.arena_bytes <= b;
+    const optFits = r.optimized.arena_bytes <= b;
+
+    const bf = $("baseFitBadge");
+    bf.className = "pill " + (baseFits ? "fits" : "oom");
+    bf.textContent = baseFits
+      ? `Before: FITS (+${fmtBytes(b - r.baseline.arena_bytes, u)})`
+      : `Before: OOM (+${fmtBytes(r.baseline.arena_bytes - b, u)})`;
+
+    const of = $("optFitBadge");
+    of.className = "pill " + (optFits ? "fits" : "oom");
+    of.textContent = optFits
+      ? `After: FITS (+${fmtBytes(b - r.optimized.arena_bytes, u)})`
+      : `After: OOM (+${fmtBytes(r.optimized.arena_bytes - b, u)})`;
+  }
+
+  function drawArenaCanvas(canvasId, planKey, accentColor) {
+    const r = state.result;
+    if (!r) return;
+    const plan = r[planKey];
+    const u = r.graph.unit;
+    const canvas = $(canvasId);
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const W = rect.width;
+    const H = rect.height;
+    const padL = 62, padR = 14, padT = 16, padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    ctx.clearRect(0, 0, W, H);
+
+    const sharedScale = $("sharedScaleChk").checked;
+    const maxY = sharedScale
+      ? Math.max(r.baseline.arena_bytes, r.optimized.arena_bytes, state.budget, 1) * 1.06
+      : Math.max(plan.arena_bytes, state.budget, 1) * 1.06;
+    const nSteps = Math.max(r.graph.n_nodes, 1);
+
+    // Gridlines + Y-axis labels
+    ctx.strokeStyle = "#131f35";
+    ctx.lineWidth = 1;
+    ctx.fillStyle = "#64748b";
+    ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+    for (let i = 0; i <= 4; i++) {
+      const frac = i / 4;
+      const y = padT + plotH * (1 - frac);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+      ctx.fillText(fmtBytes(maxY * frac, u), 4, y + 3);
+    }
+
+    // X-axis labels
+    ctx.fillText("Step 0", padL, H - 8);
+    ctx.fillText(`Step ${nSteps}`, W - padR - 46, H - 8);
+
+    const highlightPeak = $("highlightPeakChk").checked;
+    const activeId = state.hoveredId !== null ? state.hoveredId : state.selectedId;
+    const boxes = [];
+
+    for (const t of plan.tensors) {
+      const x = padL + (t.lower / nSteps) * plotW;
+      const w = Math.max(2, ((t.upper - t.lower) / nSteps) * plotW - 0.5);
+      const h = Math.max(2, (t.size / maxY) * plotH - 0.5);
+      const y = padT + plotH - ((t.offset + t.size) / maxY) * plotH;
+
+      const isSelected = activeId === t.id;
+      let fill = accentColor;
+      let alpha = 0.65;
+      if (highlightPeak && t.at_peak) { fill = "#f59e0b"; alpha = 0.85; }
+      if (isSelected) { fill = "#f8fafc"; alpha = 0.96; }
+
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = fill;
+      ctx.fillRect(x, y, w, h);
+      ctx.globalAlpha = 1.0;
+      ctx.strokeStyle = isSelected ? "#38bdf8" : "#020617";
+      ctx.lineWidth = isSelected ? 1.8 : 0.6;
+      ctx.strokeRect(x, y, w, h);
+
+      boxes.push({ id: t.id, x, y, w, h });
+    }
+    state.hitBoxes[planKey] = boxes;
+
+    // Logical peak curve overlay
+    if ($("peakOverlayChk").checked && plan.live_curve && plan.live_curve.length > 0) {
+      ctx.strokeStyle = "rgba(167, 139, 250, 0.9)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let i = 0; i < plan.live_curve.length; i++) {
+        const cx = padL + ((i + 0.5) / nSteps) * plotW;
+        const cy = padT + plotH - (plan.live_curve[i] / maxY) * plotH;
+        if (i === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+    }
+
+    // Physical arena ceiling
+    const ceilY = padT + plotH - (plan.arena_bytes / maxY) * plotH;
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(padL, ceilY); ctx.lineTo(W - padR, ceilY); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Hardware budget line
+    const budY = padT + plotH - (state.budget / maxY) * plotH;
+    if (budY >= padT && budY <= padT + plotH) {
+      const fits = plan.arena_bytes <= state.budget;
+      ctx.strokeStyle = fits ? "#10b981" : "#f43f5e";
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(padL, budY); ctx.lineTo(W - padR, budY); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = fits ? "#10b981" : "#f43f5e";
+      ctx.fillText(`CAP ${fmtBytes(state.budget, u)}`, W - padR - 92, Math.max(padT + 10, budY - 4));
+    }
+
+    const metaEl = planKey === "baseline" ? $("baseCanvasMeta") : $("optCanvasMeta");
+    metaEl.textContent = `Arena: ${fmtBytes(plan.arena_bytes, u)} · Peak @ step ${plan.peak_step}`;
+  }
+
+  function drawBothCanvases() {
+    drawArenaCanvas("baseCanvas", "baseline", "#38bdf8");
+    drawArenaCanvas("optCanvas", "optimized", "#10b981");
+  }
+
+  function renderInspector() {
+    const id = state.hoveredId !== null ? state.hoveredId : state.selectedId;
+    if (!state.result || id === null) {
+      $("inspectorEmpty").style.display = "block";
+      $("inspectorBody").style.display = "none";
+      return;
+    }
+    const r = state.result;
+    const u = r.graph.unit;
+    const tb = r.baseline.tensors.find((t) => t.id === id);
+    const to = r.optimized.tensors.find((t) => t.id === id);
+    if (!tb || !to) return;
+
+    $("inspectorEmpty").style.display = "none";
+    $("inspectorBody").style.display = "block";
+    const rows = [
+      ["Tensor", `${to.name} (#${to.id})`],
+      ["Size", fmtBytes(to.size, u)],
+      ["Producer Op", to.src_name],
+      ["Consumers", to.dst_names.length ? to.dst_names.join(", ") : "(graph output)"],
+      ["Before Lifetime", `[${tb.lower}, ${tb.upper}) · span ${tb.upper - tb.lower}`],
+      ["After Lifetime", `[${to.lower}, ${to.upper}) · span ${to.upper - to.lower}`],
+      ["Before Offset", `${fmtBytes(tb.offset, u)} (${tb.offset})`],
+      ["After Offset", `${fmtBytes(to.offset, u)} (${to.offset})`],
+      ["Peak Contributor", to.at_peak ? "YES (optimized peak)" : "No"],
+      ["Alignment", `${r.config.alignment} B (verified)`],
+    ];
+    $("inspectorKv").innerHTML = rows.map(
+      ([k, v]) => `<div class="kv-row"><span class="k">${k}</span><span>${v}</span></div>`
+    ).join("");
+  }
+
+  function renderPeakTable() {
+    if (!state.result) return;
+    const r = state.result;
+    const u = r.graph.unit;
+    $("peakStepTitle").textContent = `(step ${r.optimized.peak_step}, ${fmtBytes(r.optimized.logical_peak, u)})`;
+    const peakTensors = r.optimized.tensors
+      .filter((t) => t.at_peak)
+      .sort((a, b) => b.size - a.size);
+    const tbody = $("peakTableBody");
+    tbody.innerHTML = "";
+    for (const t of peakTensors) {
+      const tr = document.createElement("tr");
+      tr.className = "clickable" + (state.selectedId === t.id ? " selected" : "");
+      tr.innerHTML = `<td>${t.name}</td><td>${t.src_name}</td><td>${fmtBytes(t.size, u)}</td><td>${fmtBytes(t.offset, u)}</td><td>[${t.lower}, ${t.upper})</td>`;
+      tr.addEventListener("click", () => {
+        state.selectedId = t.id;
+        renderPeakTable();
+        drawBothCanvases();
+        renderInspector();
+      });
+      tbody.appendChild(tr);
+    }
+  }
+
+  function bindCanvasEvents(canvasId, planKey) {
+    const canvas = $(canvasId);
+    function hitTest(ev) {
+      const rect = canvas.getBoundingClientRect();
+      const x = ev.clientX - rect.left;
+      const y = ev.clientY - rect.top;
+      const boxes = state.hitBoxes[planKey] || [];
+      for (let i = boxes.length - 1; i >= 0; i--) {
+        const b = boxes[i];
+        if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b.id;
+      }
+      return null;
+    }
+    canvas.addEventListener("mousemove", (ev) => {
+      const id = hitTest(ev);
+      if (id !== state.hoveredId) {
+        state.hoveredId = id;
+        drawBothCanvases();
+        renderInspector();
+      }
+    });
+    canvas.addEventListener("mouseleave", () => {
+      if (state.hoveredId !== null) {
+        state.hoveredId = null;
+        drawBothCanvases();
+        renderInspector();
+      }
+    });
+    canvas.addEventListener("click", (ev) => {
+      const id = hitTest(ev);
+      state.selectedId = id;
+      renderPeakTable();
+      drawBothCanvases();
+      renderInspector();
+    });
+  }
+
+  async function handleFile(file) {
+    if (!file) return;
+    const ext = file.name.split(".").pop().toLowerCase();
+    if (ext === "onnx") {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      state.uploaded = { format: "onnx_b64", content: btoa(bin), filename: file.name };
+    } else if (ext === "dag" || ext === "json") {
+      const txt = await file.text();
+      state.uploaded = { format: ext, content: txt, filename: file.name };
+    } else {
+      showError(`Unsupported file extension '.${ext}'. Please upload .onnx, .dag, or .json.`);
+      return;
+    }
+    await runOptimize(state.uploaded);
+  }
+
+  function downloadBlob(text, filename, mime) {
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Wire controls
+  $("presetSelect").addEventListener("change", () => {
+    state.uploaded = null;
+    runOptimize({ preset: $("presetSelect").value });
+  });
+  $("runBtn").addEventListener("click", () => runOptimize());
+  $("alignSelect").addEventListener("change", () => runOptimize());
+  $("timeoutSelect").addEventListener("change", () => runOptimize());
+
+  $("budgetSlider").addEventListener("input", (ev) => {
+    state.budget = parseInt(ev.target.value, 10);
+    updateBudgetBadges();
+    drawBothCanvases();
+  });
+
+  document.querySelectorAll(".quick-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!state.result) return;
+      if (btn.dataset.mult) {
+        state.budget = Math.ceil(state.result.optimized.arena_bytes * parseFloat(btn.dataset.mult));
+      } else if (btn.dataset.bytes) {
+        state.budget = parseInt(btn.dataset.bytes, 10);
+      }
+      const sl = $("budgetSlider");
+      if (state.budget > parseInt(sl.max, 10)) sl.max = String(Math.ceil(state.budget * 1.1));
+      if (state.budget < parseInt(sl.min, 10)) sl.min = String(Math.max(1, Math.floor(state.budget * 0.5)));
+      sl.value = String(state.budget);
+      updateBudgetBadges();
+      drawBothCanvases();
+    });
+  });
+
+  ["sharedScaleChk", "peakOverlayChk", "highlightPeakChk"].forEach((id) => {
+    $(id).addEventListener("change", drawBothCanvases);
+  });
+
+  const dz = $("dropZone");
+  $("fileInput").addEventListener("change", (ev) => handleFile(ev.target.files[0]));
+  dz.addEventListener("dragover", (ev) => { ev.preventDefault(); dz.classList.add("dragover"); });
+  dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+  dz.addEventListener("drop", (ev) => {
+    ev.preventDefault(); dz.classList.remove("dragover");
+    handleFile(ev.dataTransfer.files[0]);
+  });
+
+  $("exportHeaderBtn").addEventListener("click", async () => {
+    if (!state.result) return;
+    const res = await fetch("/api/export/header", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ result: state.result }),
+    });
+    downloadBlob(await res.text(), `${state.result.graph.name}_arena_plan.h`, "text/plain");
+  });
+
+  $("exportJsonBtn").addEventListener("click", () => {
+    if (!state.result) return;
+    downloadBlob(JSON.stringify(state.result, null, 2), `${state.result.graph.name}_schedule.json`, "application/json");
+  });
+
+  $("exportSvgBtn").addEventListener("click", async () => {
+    if (!state.result) return;
+    const res = await fetch("/api/export/svg", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ result: { ...state.result, config: { ...state.result.config, budget_bytes: state.budget } } }),
+    });
+    downloadBlob(await res.text(), `${state.result.graph.name}_arena.svg`, "image/svg+xml");
+  });
+
+  bindCanvasEvents("baseCanvas", "baseline");
+  bindCanvasEvents("optCanvas", "optimized");
+  window.addEventListener("resize", drawBothCanvases);
+
+  loadPresets();
+})();
+</script>
+</body>
+</html>
