@@ -4,3 +4,5 @@ __pycache__/
 test_results.json
 sample_arena_plan.h
 .DS_Store
+
+results.json

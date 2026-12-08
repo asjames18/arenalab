@@ -87,6 +87,17 @@
   .pill.fits { background: rgba(16,185,129,0.16); color: var(--emerald); border: 1px solid rgba(16,185,129,0.4); }
   .pill.oom { background: rgba(244,63,94,0.16); color: var(--rose); border: 1px solid rgba(244,63,94,0.4); }
   .pill.verified { background: rgba(56,189,248,0.15); color: var(--cyan); border: 1px solid rgba(56,189,248,0.35); }
+  .pill.remat { background: rgba(167,139,250,0.16); color: var(--violet); border: 1px solid rgba(167,139,250,0.4); }
+  .text-violet { color: var(--violet); }
+  .remat-toggle {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+    border-radius: 6px; border: 1px solid rgba(167,139,250,0.45);
+    background: rgba(167,139,250,0.10); color: #ddd6fe; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .remat-toggle input { accent-color: var(--violet); cursor: pointer; }
+  .pareto-wrap { display: grid; grid-template-columns: 1.3fr 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 980px) { .pareto-wrap { grid-template-columns: 1fr; } }
+  .pareto-canvas-wrap { position: relative; width: 100%; height: 195px; }
   .quick-btn { padding: 3px 8px; font-size: 11px; font-family: var(--mono); }
 
   .controls-row {
@@ -139,15 +150,19 @@
   <div class="brand">
     <div class="brand-logo">AL</div>
     <div>
-      <h1>ArenaLab <span style="color:var(--dim);font-weight:500;">v0.1</span></h1>
-      <div class="sub">Interactive ML Peak-Memory, Tensor-Lifetime &amp; Static SRAM/VRAM Arena Studio</div>
+      <h1>ArenaLab <span style="color:var(--violet);font-weight:600;">v0.3</span></h1>
+      <div class="sub">3-Stage ML Memory Compiler Studio: minpeak → remat-zero → fast-minimalloc</div>
     </div>
   </div>
   <div class="toolbar">
-    <select id="presetSelect" title="Built-in ML Architecture Presets"></select>
+    <select id="presetSelect" title="Built-in ML Training &amp; Inference Presets"></select>
     <label class="drop-zone" id="dropZone" title="Drop or pick .onnx, .dag, or .json">
       <span>+ Drop .onnx / .dag / .json</span>
       <input type="file" id="fileInput" accept=".onnx,.dag,.json" style="display:none;" />
+    </label>
+    <label class="remat-toggle" title="Enable Stage 2 remat-zero activation checkpointing">
+      <input type="checkbox" id="rematToggle" checked />
+      <span>3-Stage Remat</span>
     </label>
     <select id="alignSelect" title="Memory alignment">
       <option value="16" selected>Align: 16 B</option>
@@ -161,6 +176,7 @@
       <option value="3.0">Solver: 3.0s</option>
     </select>
     <button id="runBtn" class="primary">Optimize</button>
+    <button id="paretoBtn" title="Sweep 5 VRAM budgets to plot Compute vs VRAM Pareto Frontier">Scan Pareto</button>
     <button id="exportHeaderBtn" title="Download C99/C++20 static arena_plan.h">Export .h</button>
     <button id="exportJsonBtn" title="Download full verified schedule.json">JSON</button>
     <button id="exportSvgBtn" title="Download Before vs After SVG">SVG</button>
@@ -177,7 +193,7 @@
       <div class="delta" id="kpiBaseSub">Logical peak: —</div>
     </div>
     <div class="kpi">
-      <div class="label">ArenaLab (minpeak + minimalloc)</div>
+      <div class="label" id="kpiOptLabel">ArenaLab (3-Stage)</div>
       <div class="val text-emerald" id="kpiOptArena">—</div>
       <div class="delta" id="kpiOptSub">Logical peak: —</div>
     </div>
@@ -187,14 +203,19 @@
       <div class="delta" id="kpiSavedBytes">—</div>
     </div>
     <div class="kpi">
-      <div class="label">Fragmentation</div>
+      <div class="label">Remat Compute Overhead</div>
+      <div class="val text-violet" id="kpiRemat">—</div>
+      <div class="delta" id="kpiRematSub">remat-zero stage</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Fragmentation Trap</div>
       <div class="val" id="kpiFrag">—</div>
-      <div class="delta" id="kpiFragSub">Before → After</div>
+      <div class="delta" id="kpiFragSub">Greedy vs fast-minimalloc</div>
     </div>
     <div class="kpi">
       <div class="label">End-to-End Runtime</div>
       <div class="val" id="kpiRuntime">—</div>
-      <div class="delta" id="kpiRuntimeSub">minpeak + fast-minimalloc</div>
+      <div class="delta" id="kpiRuntimeSub">minpeak + remat + minimalloc</div>
     </div>
     <div class="kpi">
       <div class="label">Independent Verifier</div>
@@ -209,11 +230,11 @@
     <input type="range" id="budgetSlider" min="1" max="100" value="50" />
     <span id="baseFitBadge" class="pill">—</span>
     <span id="optFitBadge" class="pill">—</span>
-    <button class="quick-btn" data-mult="1.0">Fit Tight</button>
-    <button class="quick-btn" data-bytes="524288">512 KB</button>
-    <button class="quick-btn" data-bytes="1048576">1 MB</button>
-    <button class="quick-btn" data-bytes="1572864">1.5 MB</button>
-    <button class="quick-btn" data-bytes="2097152">2 MB</button>
+    <button id="solveCapBtn" class="quick-btn" style="border-color:rgba(167,139,250,0.5);color:#ddd6fe;" title="Re-run 3-stage remat-zero for this exact VRAM cap">Solve for Cap</button>
+    <button class="quick-btn" data-mp="1.0">100% Peak</button>
+    <button class="quick-btn" data-mp="0.80">80% Cap</button>
+    <button class="quick-btn" data-mp="0.70">70% Cap</button>
+    <button class="quick-btn" data-mp="0.60">60% Cap</button>
   </div>
 
   <div class="controls-row">
@@ -221,7 +242,7 @@
     <div class="toggles">
       <label><input type="checkbox" id="sharedScaleChk" checked /> Shared Y-Axis Scale</label>
       <label><input type="checkbox" id="peakOverlayChk" checked /> Logical Peak Curve</label>
-      <label><input type="checkbox" id="highlightPeakChk" checked /> Highlight Peak Tensors (Amber)</label>
+      <label><input type="checkbox" id="highlightPeakChk" checked /> Highlight Peak (Amber) &amp; Remat (Violet)</label>
     </div>
   </div>
 
@@ -235,10 +256,26 @@
     </div>
     <div class="arena-card">
       <div class="arena-head">
-        <h2>AFTER — ArenaLab (<span class="text-emerald">minpeak</span> + <span class="text-emerald">fast-minimalloc</span>)</h2>
+        <h2 id="afterCanvasTitle">AFTER — ArenaLab (<span class="text-emerald">minpeak</span> → <span class="text-violet">remat-zero</span> → <span class="text-emerald">fast-minimalloc</span>)</h2>
         <span class="arena-meta" id="optCanvasMeta">—</span>
       </div>
       <div class="canvas-wrap"><canvas id="optCanvas"></canvas></div>
+    </div>
+  </div>
+
+  <div class="card" id="paretoCard">
+    <div class="arena-head" style="margin-bottom:8px;">
+      <h3 style="margin:0;">Compute vs. VRAM Pareto Frontier <span style="color:var(--dim);font-weight:400;">(remat-zero + fast-minimalloc vs. Greedy Fragmentation Trap — click any row to apply budget)</span></h3>
+      <span class="arena-meta" id="paretoMeta">Click "Scan Pareto" to sweep 5 VRAM caps</span>
+    </div>
+    <div class="pareto-wrap">
+      <div class="pareto-canvas-wrap"><canvas id="paretoCanvas"></canvas></div>
+      <div style="max-height:195px;overflow-y:auto;">
+        <table>
+          <thead><tr><th>Cap %</th><th>Budget</th><th>Greedy Arena</th><th>MiniMalloc</th><th>Compute +</th><th>Remat Ops</th></tr></thead>
+          <tbody id="paretoTableBody"></tbody>
+        </table>
+      </div>
     </div>
   </div>
 
@@ -267,7 +304,9 @@
 <script>
 (() => {
   let state = {
+    presets: [],
     result: null,
+    pareto: null,
     budget: 0,
     hoveredId: null,
     selectedId: null,
@@ -295,20 +334,26 @@
   async function loadPresets() {
     const res = await fetch("/api/presets");
     const data = await res.json();
+    state.presets = data.presets || [];
     const sel = $("presetSelect");
     sel.innerHTML = "";
-    for (const p of data.presets) {
+    for (const p of state.presets) {
       const opt = document.createElement("option");
       opt.value = p.id;
-      opt.textContent = `${p.name} (${p.n_nodes} ops, ${p.n_tensors} tensors)`;
+      const tag = p.is_training ? "[Train] " : "[Infer] ";
+      opt.textContent = `${tag}${p.name} (${p.n_nodes} ops, ${p.n_tensors} tensors)`;
       sel.appendChild(opt);
     }
-    if (data.presets.length > 0) {
-      await runOptimize({ preset: data.presets[0].id });
+    if (state.presets.length > 0) {
+      $("rematToggle").checked = Boolean(state.presets[0].is_training);
+      await runOptimize({ preset: state.presets[0].id });
+      if (state.presets[0].is_training) {
+        await runParetoScan();
+      }
     }
   }
 
-  async function runOptimize(sourceOverride = null) {
+  async function runOptimize(sourceOverride = null, explicitBudget = null) {
     showError("");
     $("runBtn").disabled = true;
     $("runBtn").textContent = "Solving…";
@@ -317,7 +362,12 @@
         alignment: parseInt($("alignSelect").value, 10),
         minpeak_timeout: parseFloat($("timeoutSelect").value),
         minimalloc_timeout: 2.0,
+        remat_enabled: $("rematToggle").checked,
+        remat_timeout: 0.4,
       };
+      if (explicitBudget && explicitBudget > 0) {
+        body.budget_bytes = explicitBudget;
+      }
       if (sourceOverride) {
         Object.assign(body, sourceOverride);
       } else if (state.uploaded) {
@@ -341,11 +391,15 @@
 
       // Configure slider range around baseline/optimized arena
       const maxRange = Math.max(data.baseline.arena_bytes, data.optimized.arena_bytes, state.budget) * 1.25;
-      const minRange = Math.max(1, Math.floor(data.optimized.logical_peak * 0.5));
+      const minRange = Math.max(1, Math.floor(data.metrics.minpeak_logical_peak * 0.45));
       const slider = $("budgetSlider");
       slider.min = String(minRange);
       slider.max = String(Math.ceil(maxRange));
       slider.value = String(Math.min(Math.ceil(maxRange), Math.max(minRange, state.budget)));
+
+      if (data.remat && data.remat.enabled && !data.remat.feasible && data.remat.reason) {
+        showError(`Remat notice: ${data.remat.reason}`);
+      }
 
       renderAll();
     } catch (err) {
@@ -356,27 +410,146 @@
     }
   }
 
+  async function runParetoScan() {
+    if (!state.result) return;
+    $("paretoBtn").disabled = true;
+    $("paretoBtn").textContent = "Scanning…";
+    $("paretoMeta").textContent = "Sweeping 5 VRAM budgets (remat-zero + fast-minimalloc)…";
+    try {
+      const body = { alignment: parseInt($("alignSelect").value, 10) };
+      if (state.uploaded) Object.assign(body, state.uploaded);
+      else body.preset = $("presetSelect").value;
+      const res = await fetch("/api/pareto", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      state.pareto = data;
+      renderPareto();
+    } catch (err) {
+      $("paretoMeta").textContent = `Pareto scan skipped: ${err.message || err}`;
+    } finally {
+      $("paretoBtn").disabled = false;
+      $("paretoBtn").textContent = "Scan Pareto";
+    }
+  }
+
+  function renderPareto() {
+    const p = state.pareto;
+    const tbody = $("paretoTableBody");
+    tbody.innerHTML = "";
+    if (!p || !p.points || !p.points.length) return;
+    const u = p.unit;
+    const feas = p.points.filter((pt) => pt.feasible);
+    $("paretoMeta").textContent = `${feas.length}/${p.points.length} budgets feasible · Stage 1 peak: ${fmtBytes(p.minpeak_logical_peak, u)}`;
+
+    for (const pt of p.points) {
+      const tr = document.createElement("tr");
+      if (pt.feasible) {
+        tr.className = "clickable";
+        tr.innerHTML = `<td>${Math.round(pt.ratio * 100)}%</td><td>${fmtBytes(pt.budget_bytes, u)}</td>`
+          + `<td style="color:var(--amber)">${fmtBytes(pt.greedy_arena_bytes, u)}</td>`
+          + `<td style="color:var(--emerald)">${fmtBytes(pt.minimalloc_arena_bytes, u)}</td>`
+          + `<td style="color:var(--violet)">+${pt.overhead_pct.toFixed(1)}%</td>`
+          + `<td>${pt.remat_ops}</td>`;
+        tr.addEventListener("click", () => {
+          $("rematToggle").checked = pt.ratio < 1.0;
+          runOptimize(null, pt.budget_bytes);
+        });
+      } else {
+        tr.innerHTML = `<td>${Math.round(pt.ratio * 100)}%</td><td>${fmtBytes(pt.budget_bytes, u)}</td>`
+          + `<td colspan="4" style="color:var(--rose)">Infeasible (below minimum cut)</td>`;
+      }
+      tbody.appendChild(tr);
+    }
+
+    // Draw Pareto Chart
+    const canvas = $("paretoCanvas");
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const W = rect.width, H = rect.height;
+    const padL = 62, padR = 16, padT = 18, padB = 26;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    ctx.clearRect(0, 0, W, H);
+    if (!feas.length) return;
+
+    const maxX = Math.max(...feas.map((d) => d.overhead_pct), 10) * 1.15;
+    const maxY = Math.max(...feas.map((d) => Math.max(d.greedy_arena_bytes, d.minimalloc_arena_bytes)), 1) * 1.08;
+    const minY = Math.min(...feas.map((d) => d.minimalloc_arena_bytes)) * 0.85;
+    const spanY = Math.max(maxY - minY, 1);
+
+    ctx.strokeStyle = "#131f35"; ctx.lineWidth = 1;
+    ctx.fillStyle = "#64748b"; ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+    for (let i = 0; i <= 3; i++) {
+      const frac = i / 3;
+      const y = padT + plotH * (1 - frac);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+      ctx.fillText(fmtBytes(minY + spanY * frac, u), 4, y + 3);
+    }
+    ctx.fillText("0% Compute +", padL, H - 8);
+    ctx.fillText(`+${maxX.toFixed(0)}% Compute`, W - padR - 72, H - 8);
+
+    const pts = [...feas].sort((a, b) => a.overhead_pct - b.overhead_pct);
+    const px = (ov) => padL + (ov / maxX) * plotW;
+    const py = (val) => padT + plotH - ((val - minY) / spanY) * plotH;
+
+    // Greedy line (amber dashed)
+    ctx.strokeStyle = "#f59e0b"; ctx.lineWidth = 1.6; ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    pts.forEach((d, i) => { const x = px(d.overhead_pct), y = py(d.greedy_arena_bytes); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.stroke(); ctx.setLineDash([]);
+    // fast-minimalloc line (emerald solid)
+    ctx.strokeStyle = "#10b981"; ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    pts.forEach((d, i) => { const x = px(d.overhead_pct), y = py(d.minimalloc_arena_bytes); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.stroke();
+
+    pts.forEach((d) => {
+      ctx.fillStyle = "#f59e0b"; ctx.beginPath(); ctx.arc(px(d.overhead_pct), py(d.greedy_arena_bytes), 3.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#10b981"; ctx.beginPath(); ctx.arc(px(d.overhead_pct), py(d.minimalloc_arena_bytes), 4.2, 0, Math.PI * 2); ctx.fill();
+    });
+
+    // Legend
+    ctx.fillStyle = "#10b981"; ctx.fillText("● fast-minimalloc", padL + 8, padT + 10);
+    ctx.fillStyle = "#f59e0b"; ctx.fillText("--- Greedy (Frag Trap)", padL + 130, padT + 10);
+  }
+
   function renderAll() {
     if (!state.result) return;
     const r = state.result;
     const m = r.metrics;
     const u = r.graph.unit;
 
+    const rm = r.remat || {};
     $("graphDesc").textContent = `${r.graph.name}: ${r.graph.description}`;
     $("kpiBaseArena").textContent = fmtBytes(m.baseline_arena_bytes, u);
     $("kpiBaseSub").textContent = `Logical peak: ${fmtBytes(m.baseline_logical_peak, u)}`;
+    $("kpiOptLabel").textContent = rm.applied ? "ArenaLab (3-Stage)" : "ArenaLab (2-Stage)";
     $("kpiOptArena").textContent = fmtBytes(m.optimized_arena_bytes, u);
-    $("kpiOptSub").textContent = `Logical peak: ${fmtBytes(m.minpeak_logical_peak, u)}`;
+    $("kpiOptSub").textContent = `Logical peak: ${fmtBytes(m.optimized_logical_peak, u)}`;
     $("kpiSaved").textContent = `-${m.arena_reduction_pct.toFixed(1)}%`;
     $("kpiSavedBytes").textContent = `${fmtBytes(m.arena_saved_bytes, u)} reclaimed`;
+    $("kpiRemat").textContent = rm.applied ? `+${m.remat_overhead_pct.toFixed(1)}%` : "0.0%";
+    $("kpiRematSub").textContent = rm.applied
+      ? `${m.remat_ops} remat ops (${m.remat_ms.toFixed(1)} ms)`
+      : (rm.enabled ? (rm.reason || "No remat needed") : "Remat disabled (2-stage)");
     $("kpiFrag").textContent = `${m.optimized_frag_pct.toFixed(2)}%`;
-    $("kpiFrag").className = "val " + (m.optimized_frag_pct === 0 ? "text-emerald" : "text-amber");
-    $("kpiFragSub").textContent = `Before: ${m.baseline_frag_pct.toFixed(1)}% → After: ${m.optimized_frag_pct.toFixed(2)}%`;
+    $("kpiFrag").className = "val " + (m.optimized_frag_pct <= 0.5 ? "text-emerald" : "text-amber");
+    $("kpiFragSub").textContent = `Greedy: ${m.opt_greedy_frag_pct.toFixed(1)}% (${fmtBytes(m.minpeak_greedy_arena_bytes, u)})`;
     $("kpiRuntime").textContent = `${m.total_opt_ms.toFixed(1)} ms`;
-    $("kpiRuntimeSub").textContent = `minpeak ${m.minpeak_ms.toFixed(1)}ms + minimalloc ${m.fast_minimalloc_ms.toFixed(1)}ms`;
+    $("kpiRuntimeSub").textContent = `mp ${m.minpeak_ms.toFixed(0)} + rm ${m.remat_ms.toFixed(0)} + mm ${m.fast_minimalloc_ms.toFixed(0)} ms`;
     $("kpiVerify").textContent = r.verification.overlap_free && r.verification.topo_valid
-      ? "✓ Overlap-Free & Topo-Valid" : "✗ Verification Failed";
-    $("kpiGraphMeta").textContent = `${r.graph.n_nodes} ops · ${r.graph.n_tensors} tensors · ${r.config.alignment}B align`;
+      ? "✓ Topo + Remat + Overlap-Free" : "✗ Verification Failed";
+    $("kpiGraphMeta").textContent = `${r.graph.n_nodes} ops · ${r.optimized.tensors.length} slices · ${r.config.alignment}B align`;
+    $("afterCanvasTitle").innerHTML = rm.applied
+      ? `AFTER — 3-Stage (<span class="text-emerald">minpeak</span> → <span class="text-violet">remat-zero</span> → <span class="text-emerald">fast-minimalloc</span>)`
+      : `AFTER — 2-Stage (<span class="text-emerald">minpeak</span> → <span class="text-emerald">fast-minimalloc</span>)`;
 
     updateBudgetBadges();
     renderPeakTable();
@@ -432,7 +605,7 @@
     const maxY = sharedScale
       ? Math.max(r.baseline.arena_bytes, r.optimized.arena_bytes, state.budget, 1) * 1.06
       : Math.max(plan.arena_bytes, state.budget, 1) * 1.06;
-    const nSteps = Math.max(r.graph.n_nodes, 1);
+    const nSteps = Math.max(plan.n_steps || r.graph.n_nodes, 1);
 
     // Gridlines + Y-axis labels
     ctx.strokeStyle = "#131f35";
@@ -463,7 +636,8 @@
       const isSelected = activeId === t.id;
       let fill = accentColor;
       let alpha = 0.65;
-      if (highlightPeak && t.at_peak) { fill = "#f59e0b"; alpha = 0.85; }
+      if (highlightPeak && t.remat) { fill = "#a78bfa"; alpha = 0.88; }
+      else if (highlightPeak && t.at_peak) { fill = "#f59e0b"; alpha = 0.85; }
       if (isSelected) { fill = "#f8fafc"; alpha = 0.96; }
 
       ctx.globalAlpha = alpha;
@@ -530,9 +704,9 @@
     }
     const r = state.result;
     const u = r.graph.unit;
-    const tb = r.baseline.tensors.find((t) => t.id === id);
     const to = r.optimized.tensors.find((t) => t.id === id);
-    if (!tb || !to) return;
+    if (!to) return;
+    const tb = r.baseline.tensors.find((t) => t.id === id) || r.baseline.tensors.find((t) => t.src === to.src);
 
     $("inspectorEmpty").style.display = "none";
     $("inspectorBody").style.display = "block";
@@ -540,10 +714,10 @@
       ["Tensor", `${to.name} (#${to.id})`],
       ["Size", fmtBytes(to.size, u)],
       ["Producer Op", to.src_name],
-      ["Consumers", to.dst_names.length ? to.dst_names.join(", ") : "(graph output)"],
-      ["Before Lifetime", `[${tb.lower}, ${tb.upper}) · span ${tb.upper - tb.lower}`],
+      ["Rematerialized", to.remat ? "YES (recomputed slice)" : "No (primary)"],
+      ["Before Lifetime", tb ? `[${tb.lower}, ${tb.upper}) · span ${tb.upper - tb.lower}` : "—"],
       ["After Lifetime", `[${to.lower}, ${to.upper}) · span ${to.upper - to.lower}`],
-      ["Before Offset", `${fmtBytes(tb.offset, u)} (${tb.offset})`],
+      ["Before Offset", tb ? `${fmtBytes(tb.offset, u)} (${tb.offset})` : "—"],
       ["After Offset", `${fmtBytes(to.offset, u)} (${to.offset})`],
       ["Peak Contributor", to.at_peak ? "YES (optimized peak)" : "No"],
       ["Alignment", `${r.config.alignment} B (verified)`],
@@ -644,11 +818,20 @@
   // Wire controls
   $("presetSelect").addEventListener("change", () => {
     state.uploaded = null;
+    state.pareto = null;
+    const presetMeta = state.presets.find((p) => p.id === $("presetSelect").value);
+    if (presetMeta) $("rematToggle").checked = Boolean(presetMeta.is_training);
     runOptimize({ preset: $("presetSelect").value });
   });
   $("runBtn").addEventListener("click", () => runOptimize());
+  $("paretoBtn").addEventListener("click", () => runParetoScan());
+  $("rematToggle").addEventListener("change", () => runOptimize());
   $("alignSelect").addEventListener("change", () => runOptimize());
   $("timeoutSelect").addEventListener("change", () => runOptimize());
+  $("solveCapBtn").addEventListener("click", () => {
+    $("rematToggle").checked = true;
+    runOptimize(null, state.budget);
+  });
 
   $("budgetSlider").addEventListener("input", (ev) => {
     state.budget = parseInt(ev.target.value, 10);
@@ -656,20 +839,17 @@
     drawBothCanvases();
   });
 
-  document.querySelectorAll(".quick-btn").forEach((btn) => {
+  document.querySelectorAll(".quick-btn[data-mp]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (!state.result) return;
-      if (btn.dataset.mult) {
-        state.budget = Math.ceil(state.result.optimized.arena_bytes * parseFloat(btn.dataset.mult));
-      } else if (btn.dataset.bytes) {
-        state.budget = parseInt(btn.dataset.bytes, 10);
-      }
+      const mult = parseFloat(btn.dataset.mp);
+      state.budget = Math.ceil(state.result.metrics.minpeak_logical_peak * mult);
       const sl = $("budgetSlider");
       if (state.budget > parseInt(sl.max, 10)) sl.max = String(Math.ceil(state.budget * 1.1));
       if (state.budget < parseInt(sl.min, 10)) sl.min = String(Math.max(1, Math.floor(state.budget * 0.5)));
       sl.value = String(state.budget);
-      updateBudgetBadges();
-      drawBothCanvases();
+      $("rematToggle").checked = mult < 1.0;
+      runOptimize(null, state.budget);
     });
   });
 

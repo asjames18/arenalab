@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ArenaLab v0.1 Local Web Studio Server (zero external dependencies)."""
+"""ArenaLab v0.3 Local Web Studio Server (3-stage ML memory compiler, zero external dependencies)."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def _resolve_graph_from_payload(payload: dict[str, Any]) -> engine.GraphModel:
 
 
 class ArenaLabHandler(BaseHTTPRequestHandler):
-    server_version = "ArenaLab/0.1"
+    server_version = "ArenaLab/0.3"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         if getattr(self.server, "quiet", False):
@@ -93,8 +93,9 @@ class ArenaLabHandler(BaseHTTPRequestHandler):
             presets = engine.get_presets()
             self._send_json(HTTPStatus.OK, {
                 "ok": True,
-                "version": "0.1.0",
+                "version": "0.3.0",
                 "minpeak_ready": engine.MINPEAK_BIN.exists(),
+                "remat_zero_ready": engine.REMAT_ZERO_BIN.exists(),
                 "fast_minimalloc_ready": engine.FAST_MINIMALLOC_BIN.exists(),
                 "presets_count": len(presets),
             })
@@ -111,6 +112,8 @@ class ArenaLabHandler(BaseHTTPRequestHandler):
                     "n_tensors": len(gm.tensors),
                     "unit": gm.unit,
                     "default_budget": gm.default_budget,
+                    "default_remat_budget": gm.default_remat_budget,
+                    "is_training": gm.is_training,
                 }
                 for k, gm in presets.items()
             ]
@@ -133,8 +136,23 @@ class ArenaLabHandler(BaseHTTPRequestHandler):
                     minpeak_timeout=float(payload.get("minpeak_timeout", 0.5)),
                     minimalloc_timeout=float(payload.get("minimalloc_timeout", 2.0)),
                     budget_bytes=int(payload["budget_bytes"]) if payload.get("budget_bytes") else None,
+                    remat_enabled=bool(payload.get("remat_enabled", False)),
+                    remat_timeout=float(payload.get("remat_timeout", 0.4)),
                 )
                 self._send_json(HTTPStatus.OK, result)
+                return
+
+            if path == "/api/pareto":
+                gm = _resolve_graph_from_payload(payload)
+                ratios = payload.get("ratios")
+                if ratios is not None:
+                    ratios = [float(r) for r in ratios]
+                pareto = engine.scan_pareto(
+                    gm,
+                    alignment=int(payload.get("alignment", 16)),
+                    ratios=ratios,
+                )
+                self._send_json(HTTPStatus.OK, pareto)
                 return
 
             if path == "/api/export/header":
@@ -146,6 +164,9 @@ class ArenaLabHandler(BaseHTTPRequestHandler):
                         alignment=int(payload.get("alignment", 16)),
                         minpeak_timeout=float(payload.get("minpeak_timeout", 0.5)),
                         minimalloc_timeout=float(payload.get("minimalloc_timeout", 2.0)),
+                        budget_bytes=int(payload["budget_bytes"]) if payload.get("budget_bytes") else None,
+                        remat_enabled=bool(payload.get("remat_enabled", False)),
+                        remat_timeout=float(payload.get("remat_timeout", 0.4)),
                     )
                 header_text = engine.export_c_header(result, which=str(payload.get("which", "optimized")))
                 self._send_bytes(
@@ -165,6 +186,9 @@ class ArenaLabHandler(BaseHTTPRequestHandler):
                         alignment=int(payload.get("alignment", 16)),
                         minpeak_timeout=float(payload.get("minpeak_timeout", 0.5)),
                         minimalloc_timeout=float(payload.get("minimalloc_timeout", 2.0)),
+                        budget_bytes=int(payload["budget_bytes"]) if payload.get("budget_bytes") else None,
+                        remat_enabled=bool(payload.get("remat_enabled", False)),
+                        remat_timeout=float(payload.get("remat_timeout", 0.4)),
                     )
                 svg_text = engine.export_svg(result)
                 self._send_bytes(
@@ -189,13 +213,13 @@ def make_server(host: str = "127.0.0.1", port: int = 8765, quiet: bool = False) 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="ArenaLab v0.1 Local Web Studio")
+    parser = argparse.ArgumentParser(description="ArenaLab v0.3 Local Web Studio")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     args = parser.parse_args()
 
     srv = make_server(host=args.host, port=args.port)
-    print(f"ArenaLab v0.1 studio running at http://{args.host}:{args.port}/ (Ctrl+C to stop)")
+    print(f"ArenaLab v0.3 studio running at http://{args.host}:{args.port}/ (Ctrl+C to stop)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
